@@ -1,0 +1,21 @@
+:root { --tinta: #1b2b2e; --suave: #5c6b6e; --linea: #d5dddb; --acento: #0f766e; --error: #a8352a; --fondo: #f6f8f7; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, sans-serif; color: var(--tinta); background: var(--fondo); }
+header { background: var(--acento); color: #fff; padding: 20px 24px; }
+header h1 { margin: 0 0 4px; font-size: 24px; }
+header p { margin: 0; opacity: .85; }
+main { max-width: 760px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
+section { background: #fff; border: 1px solid var(--linea); border-radius: 8px; padding: 16px; }
+h2 { margin: 0 0 12px; font-size: 18px; }
+form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+label { width: 100%; font-size: 13px; color: var(--suave); }
+input, select { padding: 8px; border: 1px solid var(--linea); border-radius: 6px; font: inherit; }
+button { padding: 8px 14px; border: 0; border-radius: 6px; background: var(--acento); color: #fff; font: inherit; cursor: pointer; }
+.pago { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--linea); }
+.estado { margin-left: auto; font-size: 13px; padding: 2px 8px; border-radius: 10px; background: #e6ecea; }
+.estado-aprobado { background: #d7f0e9; color: var(--acento); }
+.estado-rechazado { background: #f6dcd8; color: var(--error); }
+.aviso { padding: 10px; border-radius: 6px; margin: 12px 0 0; }
+.aviso.error { background: #f6dcd8; color: var(--error); }
+.aviso.ok { background: #d7f0e9; color: var(--acento); }
+.aviso.vacio { background: #eef1f0; color: var(--suave); }

@@ -1,0 +1,233 @@
+# Pipeline del consumer frontend (portal-pagos · Playwright).
+#   En cada pull request y en main:  1. Prueba de contrato del consumer
+#        contrato.json y mock de su versión (Microcks) → Playwright con el portal apuntando al mock, ante cada
+#        casuística del contrato → registro del resultado y de qué usa
+#   Solo en main:                    2. Despliegue en QA (can-i-deploy: ¿el pagos-api de QA es compatible?)
+#                                    3. Prueba de integración con el pagos-api real que está en QA (Playwright)
+#                                    4. Despliegue en Producción (aprobación + can-i-deploy)
+name: Pipeline del consumer frontend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CT_COMPONENTE: portal-pagos
+
+jobs:
+  prueba-contrato:
+    name: 1. Prueba de contrato del consumer
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.mock.outputs.build }}
+    steps:
+      - name: Código del consumer
+        uses: actions/checkout@v4
+
+      # Microcks baja su imagen mientras se instala Playwright. En el banco sería el Microcks compartido.
+      - name: Microcks
+        run: |
+          docker run -d --name microcks -p 8585:8080 --add-host=host.docker.internal:host-gateway \
+            quay.io/microcks/microcks-uber:1.13.0
+
+      - name: Contratos aprobados y herramientas del pipeline (contratos-api, main)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+
+      - name: Revisa el secreto REGISTRO_TOKEN
+        env:
+          TOKEN: ${{ secrets.REGISTRO_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Falta el secreto REGISTRO_TOKEN (token con permiso de escritura en contratos-api). Ver README."; exit 1; }
+
+      - name: Registro de versiones (contratos-api, rama registro)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: registro
+          token: ${{ secrets.REGISTRO_TOKEN }}
+          path: .registro
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Dependencias y Playwright
+        run: |
+          npm ci --no-audit --no-fund
+          npm ci --prefix .contratos/.ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: contrato.json y mock de su versión (Microcks)
+        id: mock
+        run: node .contratos/.ci/scripts/consumer-preparar.js
+
+      - name: Prueba de contrato del consumer (Playwright contra el mock)
+        id: contrato
+        env:
+          SUITE: contrato
+          PAGOS_API_URL: ${{ steps.mock.outputs.mock_url }}
+        run: npx playwright test tests/contrato
+
+      - name: Resultado de Playwright
+        if: always() && steps.mock.outcome == 'success'
+        run: node .contratos/.ci/scripts/reporte-playwright.js --archivo build/contrato/resultados.json --titulo "Prueba de contrato del consumer" || true
+
+      - name: Registra el resultado y qué usa (registro de versiones)
+        if: always() && steps.mock.outcome == 'success'
+        env:
+          PASOS: Prueba de contrato del consumer=${{ steps.contrato.outcome }}
+        run: node .contratos/.ci/scripts/registrar-verificacion.js --rol consumer --pasos "$PASOS"
+
+      - name: Reportes (incluye el reporte HTML de Playwright)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-contrato
+          path: build
+          if-no-files-found: ignore
+
+      - name: Log de Microcks
+        if: failure()
+        run: docker logs microcks 2>&1 | tail -60
+
+  desplegar-qa:
+    name: 2. Despliegue en QA
+    needs: prueba-contrato
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: qa
+    concurrency: despliegue-qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: registro
+          token: ${{ secrets.REGISTRO_TOKEN }}
+          path: .registro
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix .contratos/.ci --no-audit --no-fund
+      - name: Control antes de desplegar (can-i-deploy) y despliegue en QA
+        env:
+          BUILD: ${{ needs.prueba-contrato.outputs.build }}
+        run: node .contratos/.ci/scripts/desplegar.js --componente "$CT_COMPONENTE" --ambiente qa --build "$BUILD"
+
+  integracion:
+    name: 3. Prueba de integración (pagos-api real en QA)
+    needs: [prueba-contrato, desplegar-qa]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Código del consumer
+        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: registro
+          token: ${{ secrets.REGISTRO_TOKEN }}
+          path: .registro
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefix .contratos/.ci --no-audit --no-fund
+
+      - name: Qué pagos-api está en QA (registro de versiones)
+        id: provider
+        run: node .contratos/.ci/scripts/ambiente.js provider --api pagos-api --ambiente qa
+
+      - name: pagos-api tal como está en QA
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.provider.outputs.repo }}
+          ref: ${{ steps.provider.outputs.commit }}
+          path: provider
+
+      - name: Levanta pagos-api (componente real)
+        run: |
+          (cd provider && mvn -B -ntp -q package -DskipTests)
+          nohup java -jar provider/target/quarkus-app/quarkus-run.jar > pagos-api.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:8080/pagos/pag-001 && exit 0; sleep 1; done
+          echo "::error::pagos-api no respondió"; tail -40 pagos-api.log; exit 1
+
+      - name: Prueba de integración (Playwright, componentes reales)
+        id: integracion
+        env:
+          PAGOS_API_URL: http://localhost:8080
+        run: bash ci/integracion.sh
+
+      - name: Resultado de Playwright
+        if: always() && steps.integracion.outcome != 'skipped'
+        run: node .contratos/.ci/scripts/reporte-playwright.js --archivo build/integracion/resultados.json --titulo "Prueba de integración" || true
+
+      - name: Registra la prueba de integración
+        if: always() && steps.integracion.outcome != 'skipped'
+        env:
+          BUILD: ${{ needs.prueba-contrato.outputs.build }}
+          CONTRA: pagos-api ${{ steps.provider.outputs.build }}
+          RESULTADO: ${{ steps.integracion.outcome }}
+        run: |
+          node .contratos/.ci/scripts/registrar-integracion.js --componente "$CT_COMPONENTE" --build "$BUILD" \
+            --contra "$CONTRA" --resultado "$RESULTADO" --ambiente qa
+
+      - name: Reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-integracion
+          path: build
+          if-no-files-found: ignore
+
+  desplegar-produccion:
+    name: 4. Despliegue en Producción
+    needs: [prueba-contrato, integracion]
+    runs-on: ubuntu-latest
+    # El ambiente "produccion" pide aprobación. pagos-api tiene que estar antes en Producción.
+    environment: produccion
+    concurrency: despliegue-produccion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: registro
+          token: ${{ secrets.REGISTRO_TOKEN }}
+          path: .registro
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix .contratos/.ci --no-audit --no-fund
+      - name: Control antes de desplegar (can-i-deploy) y despliegue en Producción
+        env:
+          BUILD: ${{ needs.prueba-contrato.outputs.build }}
+        run: node .contratos/.ci/scripts/desplegar.js --componente "$CT_COMPONENTE" --ambiente produccion --build "$BUILD"

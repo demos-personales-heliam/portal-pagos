@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portal de pagos</title>
+  <link rel="stylesheet" href="/estilos.css">
+</head>
+<body>
+  <header>
+    <h1>Portal de pagos</h1>
+    <p>Demo de contract testing · consumer de pagos-api</p>
+  </header>
+  <main>
+    <section aria-labelledby="t-consulta">
+      <h2 id="t-consulta">Consultar un pago</h2>
+      <form id="form-consulta">
+        <label for="id-pago">Identificador del pago</label>
+        <input id="id-pago" name="id" placeholder="pag-001" required>
+        <button type="submit">Consultar</button>
+      </form>
+      <div id="resultado-consulta" role="status" aria-live="polite"></div>
+    </section>
+
+    <section aria-labelledby="t-lista">
+      <h2 id="t-lista">Pagos por estado</h2>
+      <form id="form-lista">
+        <label for="estado">Estado</label>
+        <select id="estado" name="estado">
+          <option value="APROBADO">Aprobados</option>
+          <option value="PENDIENTE">Pendientes</option>
+          <option value="RECHAZADO">Rechazados</option>
+        </select>
+        <button type="submit">Ver pagos</button>
+      </form>
+      <div id="resultado-lista" role="status" aria-live="polite"></div>
+    </section>
+
+    <section aria-labelledby="t-nuevo">
+      <h2 id="t-nuevo">Nuevo pago</h2>
+      <form id="form-nuevo">
+        <label for="monto">Monto</label>
+        <input id="monto" name="monto" type="number" step="any" required>
+        <label for="moneda">Moneda</label>
+        <select id="moneda" name="moneda">
+          <option value="CLP">CLP</option>
+          <option value="USD">USD</option>
+        </select>
+        <label for="cuenta-origen">Cuenta de origen</label>
+        <input id="cuenta-origen" name="cuentaOrigen" value="0011223344" required>
+        <label for="cuenta-destino">Cuenta de destino</label>
+        <input id="cuenta-destino" name="cuentaDestino" value="0099887766" required>
+        <button type="submit">Pagar</button>
+      </form>
+      <div id="resultado-nuevo" role="status" aria-live="polite"></div>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

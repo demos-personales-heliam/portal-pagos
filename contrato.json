@@ -1,0 +1,12 @@
+{
+  "consumidor": "portal-pagos",
+  "descripcion": "Frontend web: consulta pagos, los lista por estado y crea pagos nuevos.",
+  "api": "pagos-api",
+  "versionContrato": "2.0.0",
+  "operaciones": ["obtenerPago", "listarPagos", "crearPago"],
+  "campos": {
+    "Pago": ["id", "monto", "moneda", "estado"],
+    "CrearPago": ["monto", "moneda", "cuentaOrigen", "cuentaDestino"],
+    "Error": ["codigo"]
+  }
+}

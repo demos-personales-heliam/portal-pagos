@@ -1,0 +1,14 @@
+{
+  "name": "portal-pagos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Frontend de pagos (consumer de pagos-api) para la demo de contract testing.",
+  "scripts": {
+    "start": "node server.js",
+    "test:contrato": "playwright test tests/contrato",
+    "test:integracion": "playwright test tests/integracion"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}
