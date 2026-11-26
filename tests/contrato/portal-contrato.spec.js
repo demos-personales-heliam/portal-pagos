@@ -15,6 +15,8 @@ test.describe('obtenerPago', () => {
     await expect(pago).toContainText('pag-001');
     await expect(pago.locator('.monto')).toHaveText('$150.000');
     await expect(pago.locator('.estado')).toHaveText('Aprobado');
+    // 2.1.0: el canal viene en el ejemplo pago_aprobado del contrato
+    await expect(pago.locator('.canal')).toHaveText('Canal: Web');
   });
 
   test('avisa cuando el pago no existe (ejemplo pago_inexistente, 404)', async ({ page }) => {
