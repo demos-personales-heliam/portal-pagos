@@ -47,8 +47,9 @@ $('form-lista').addEventListener('submit', async (e) => {
   const salida = $('resultado-lista');
   const { status, cuerpo } = await llamar(`/pagos?estado=${estado}`);
   if (status !== 200) return aviso(salida, 'El servicio de pagos no está disponible. Intenta más tarde.', 'error');
-  if (cuerpo.length === 0) return aviso(salida, 'No hay pagos en este estado.', 'vacio');
-  salida.innerHTML = `<p class="cuenta">${cuerpo.length} pago(s)</p>${cuerpo.map(tarjeta).join('')}`;
+  // Muestra el nombre del grupo sobre los pagos
+  const grupo = ESTADOS[cuerpo[0].estado];
+  salida.innerHTML = `<p class="cuenta">${cuerpo.length} pago(s)</p><h3>${grupo}</h3>${cuerpo.map(tarjeta).join('')}`;
 });
 
 $('form-nuevo').addEventListener('submit', async (e) => {
