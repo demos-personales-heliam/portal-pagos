@@ -1,0 +1,208 @@
+# ===========================================================================
+# ENTREGA · QA Y PRODUCCIÓN · portal-pagos (consumer frontend)
+#
+#   calidad.yml ──verde en main──>  ARTEFACTO  ──>  QA  ──>  INTEGRACIÓN  ──>  PRODUCCIÓN
+#                                   una vez         can-i-    con el pagos-   aprobación +
+#                                                   deploy    api real de QA  can-i-deploy
+#
+# can-i-deploy (desplegar.js) consulta el registro de versiones: ¿el pagos-api que está en QA implementa una
+# versión compatible con la que este build probó (misma mayor, igual o posterior)? Si el consumer se adelantó al
+# provider, aquí se detiene: no queda bloqueado para desarrollar, pero no llega a QA antes que el provider.
+#
+# El job de Producción declara `environment: produccion`, con revisores obligatorios.
+# ===========================================================================
+name: Entrega · QA y Producción
+
+on:
+  workflow_run:
+    workflows: ["Pipeline de calidad"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CT_COMPONENTE: portal-pagos
+  CT_COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  guarda:
+    name: "0 · ¿el build pasó la puerta de calidad?"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    outputs:
+      sha: ${{ steps.datos.outputs.sha }}
+      build: ${{ steps.datos.outputs.build }}
+    steps:
+      - id: datos
+        run: |
+          echo "sha=$CT_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "build=${CT_COMMIT:0:7}" >> "$GITHUB_OUTPUT"
+          echo "Build candidato: ${CT_COMMIT:0:7}"
+          echo "## Build candidato: \`${CT_COMMIT:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  artefacto:
+    name: "1 · construir el artefacto (una vez)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: guarda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.guarda.outputs.sha }}
+      # Lo que se despliega: el servidor y el código del navegador
+      - name: Empaqueta el portal
+        run: |
+          mkdir -p dist
+          tar -czf dist/portal-pagos.tgz server.js public package.json package-lock.json
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portal-pagos-${{ needs.guarda.outputs.build }}
+          path: dist
+          retention-days: 7
+
+  qa:
+    name: "2 · desplegar a QA (can-i-deploy)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [guarda, artefacto]
+    environment: qa
+    concurrency: despliegue-qa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      - name: can-i-deploy y despliegue en QA
+        env:
+          BUILD: ${{ needs.guarda.outputs.build }}
+        run: node .contratos/.ci/scripts/desplegar.js --componente "$CT_COMPONENTE" --ambiente qa --build "$BUILD"
+
+  # Esto NO es contract testing: el contrato ya se probó contra el mock en calidad.yml. Aquí se prueba que las
+  # piezas reales funcionan juntas.
+  integracion:
+    name: "2.1 · integración con el pagos-api real de QA (Playwright)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [guarda, qa]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.guarda.outputs.sha }}
+      - name: El artefacto que se acaba de desplegar en QA
+        uses: actions/download-artifact@v4
+        with:
+          name: portal-pagos-${{ needs.guarda.outputs.build }}
+          path: dist
+      - name: Instala el artefacto (las pruebas vienen del mismo commit)
+        run: tar -xzf dist/portal-pagos.tgz
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Qué pagos-api está en QA (registro de versiones)
+        id: provider
+        run: node .contratos/.ci/scripts/ambiente.js provider --api pagos-api --ambiente qa
+
+      - name: pagos-api tal como está en QA
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.provider.outputs.repo }}
+          ref: ${{ steps.provider.outputs.commit }}
+          path: provider
+
+      - name: Levanta pagos-api (componente real)
+        run: |
+          (cd provider && mvn -B -ntp -q package -DskipTests)
+          nohup java -jar provider/target/quarkus-app/quarkus-run.jar > pagos-api.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:8080/pagos/pag-001 && exit 0; sleep 1; done
+          echo "::error::pagos-api no respondió"; tail -40 pagos-api.log; exit 1
+
+      - name: Prueba de integración (Playwright, componentes reales)
+        id: integracion
+        env:
+          PAGOS_API_URL: http://localhost:8080
+        run: bash ci/integracion.sh
+
+      - name: Resultado de Playwright
+        if: always() && steps.integracion.outcome != 'skipped'
+        run: node .contratos/.ci/scripts/reporte-playwright.js --archivo build/integracion/resultados.json --titulo "Prueba de integración" || true
+
+      - name: Registra la prueba de integración
+        if: always() && steps.integracion.outcome != 'skipped'
+        env:
+          BUILD: ${{ needs.guarda.outputs.build }}
+          CONTRA: pagos-api ${{ steps.provider.outputs.build }}
+          RESULTADO: ${{ steps.integracion.outcome }}
+        run: |
+          node .contratos/.ci/scripts/registrar-integracion.js --componente "$CT_COMPONENTE" --build "$BUILD" \
+            --contra "$CONTRA" --resultado "$RESULTADO" --ambiente qa
+
+      - name: Reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-integracion
+          path: build
+          if-no-files-found: ignore
+
+  produccion:
+    name: "3 · desplegar a PRODUCCIÓN (requiere aprobación)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [guarda, integracion]
+    # pagos-api tiene que estar antes en Producción
+    environment: produccion
+    concurrency: despliegue-produccion
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      - name: can-i-deploy y despliegue en Producción
+        env:
+          BUILD: ${{ needs.guarda.outputs.build }}
+        run: node .contratos/.ci/scripts/desplegar.js --componente "$CT_COMPONENTE" --ambiente produccion --build "$BUILD"
+
+  resumen:
+    name: "Resumen de la entrega"
+    runs-on: ubuntu-latest
+    if: always() && needs.guarda.result == 'success'
+    needs: [guarda, artefacto, qa, integracion, produccion]
+    steps:
+      - run: |
+          {
+            echo "## Entrega de portal-pagos \`${{ needs.guarda.outputs.build }}\`"
+            echo ""
+            echo "| Paso | Resultado |"
+            echo "|---|---|"
+            echo "| Artefacto | ${{ needs.artefacto.result }} |"
+            echo "| QA (can-i-deploy) | ${{ needs.qa.result }} |"
+            echo "| Integración con el pagos-api real de QA | ${{ needs.integracion.result }} |"
+            echo "| Producción | ${{ needs.produccion.result }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

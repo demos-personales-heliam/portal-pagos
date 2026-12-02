@@ -1,0 +1,199 @@
+# ===========================================================================
+# PIPELINE DE CALIDAD · portal-pagos (consumer frontend, Playwright)
+#
+# Cada job es un gate. El orden lo dan los `needs:`, no el orden del archivo.
+#
+#   ETAPA 1 · COMMIT                 build · contrato.json · dependencias (informativo)
+#   (en paralelo)                    no levantan nada
+#            |
+#            v
+#   ETAPA 2 · CONTRATO               prueba de contrato del consumer
+#   (contra el mock)                 el portal levantado apunta al mock de Microcks de su versión, no al
+#                                    pagos-api real: así prueba cada casuística del contrato (404, lista vacía...)
+#            |
+#            v
+#   PUERTA DE CALIDAD                decide y registra el resultado y qué usa del contrato
+#
+# Si la puerta queda en verde en main, arranca entrega.yml: can-i-deploy → QA → integración → Producción.
+# ===========================================================================
+name: Pipeline de calidad
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CT_COMPONENTE: portal-pagos
+
+jobs:
+  # =========================================================================
+  # ETAPA 1 · COMMIT. Los tres corren a la vez.
+  # =========================================================================
+
+  build:
+    name: "1 · build (dependencias y sintaxis)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: El servidor y el código del navegador compilan
+        run: |
+          node --check server.js
+          node --check public/app.js
+
+  declaracion:
+    name: "1 · contrato.json (versión aprobada y qué usa)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      # La versión fijada tiene que estar aprobada, y lo que declara usar tiene que existir en ella
+      - name: Versión fijada y operaciones y campos que usa
+        run: node .contratos/.ci/scripts/consumer-preparar.js --sin-microcks
+
+  dependencias:
+    name: "1 · dependencias / SCA (informativo)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # GATE INFORMATIVO: reporta y no bloquea
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: npm audit
+        run: npm audit --audit-level=high
+
+  # =========================================================================
+  # ETAPA 2 · CONTRATO. El portal real contra el mock de su versión.
+  # =========================================================================
+
+  contrato:
+    name: "2 · prueba de contrato del consumer (Playwright contra el mock)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [build, declaracion]
+    steps:
+      # Microcks baja su imagen mientras se instala Playwright. En el banco sería el Microcks compartido.
+      - name: Microcks
+        run: |
+          docker run -d --name microcks -p 8585:8080 --add-host=host.docker.internal:host-gateway \
+            quay.io/microcks/microcks-uber:1.13.0
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Dependencias y Playwright
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Mock de su versión (Microcks)
+        id: mock
+        run: node .contratos/.ci/scripts/consumer-preparar.js
+
+      - name: Playwright · cada casuística del contrato
+        env:
+          SUITE: contrato
+          PAGOS_API_URL: ${{ steps.mock.outputs.mock_url }}
+        run: npx playwright test tests/contrato
+
+      - name: Resultado de Playwright
+        if: always() && steps.mock.outcome == 'success'
+        run: node .contratos/.ci/scripts/reporte-playwright.js --archivo build/contrato/resultados.json --titulo "Prueba de contrato del consumer" || true
+
+      - name: Reportes (incluye el reporte HTML de Playwright)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-contrato
+          path: build
+          if-no-files-found: ignore
+
+      - name: Log de Microcks
+        if: failure()
+        run: docker logs microcks 2>&1 | tail -60
+
+  # =========================================================================
+  # PUERTA · decide y deja en el registro el resultado y qué usa del contrato.
+  # =========================================================================
+
+  puerta:
+    name: "Puerta de calidad"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [build, declaracion, dependencias, contrato]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+
+      - name: Resumen
+        run: |
+          {
+            echo "## Puerta de calidad"
+            echo ""
+            echo "| Gate | Etapa | Resultado | Bloquea |"
+            echo "|---|---|---|---|"
+            echo "| build | 1 commit | ${{ needs.build.result }} | sí |"
+            echo "| contrato.json | 1 commit | ${{ needs.declaracion.result }} | sí |"
+            echo "| dependencias / SCA | 1 commit | ${{ needs.dependencias.result }} | no |"
+            echo "| prueba de contrato del consumer | 2 contrato | ${{ needs.contrato.result }} | sí |"
+            echo ""
+            echo "La integración con el pagos-api real no corre aquí: corre en \`entrega.yml\`, después de desplegar en QA."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Registra el resultado y qué usa (registro de versiones)
+        if: needs.declaracion.result == 'success'
+        env:
+          PASOS: Prueba de contrato del consumer=${{ needs.contrato.result }}
+        run: node .contratos/.ci/scripts/registrar-verificacion.js --rol consumer --pasos "$PASOS"
+
+      - name: Decidir
+        run: |
+          if [ "${{ needs.build.result }}" = "success" ] \
+          && [ "${{ needs.declaracion.result }}" = "success" ] \
+          && [ "${{ needs.contrato.result }}" = "success" ]; then
+            echo "Puerta abierta: el build es candidato a desplegarse."
+          else
+            echo "Puerta cerrada: al menos un gate bloqueante no pasó."
+            exit 1
+          fi
