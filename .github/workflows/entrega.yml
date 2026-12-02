@@ -1,9 +1,9 @@
 # ===========================================================================
 # ENTREGA · QA Y PRODUCCIÓN · portal-pagos (consumer frontend)
 #
-#   calidad.yml ──verde en main──>  ARTEFACTO  ──>  QA  ──>  INTEGRACIÓN  ──>  PRODUCCIÓN
-#                                   una vez         can-i-    con el pagos-   aprobación +
-#                                                   deploy    api real de QA  can-i-deploy
+#   calidad.yml ──verde en main──>  ARTEFACTO  ──>  QA  ──>  INTEGRACIÓN  ──>  E2E  ──>  PRODUCCIÓN
+#                                   una vez         can-i-    con el pagos-   sistema     aprobación +
+#                                                   deploy    api real de QA  completo    can-i-deploy
 #
 # can-i-deploy (desplegar.js) consulta el registro de versiones: ¿el pagos-api que está en QA implementa una
 # versión compatible con la que este build probó (misma mayor, igual o posterior)? Si el consumer se adelantó al
@@ -167,11 +167,95 @@ jobs:
           path: build
           if-no-files-found: ignore
 
+  # =========================================================================
+  # E2E · el recorrido de negocio completo con los tres componentes reales juntos:
+  #   portal-pagos → pagos-api → conciliacion-api
+  # La suite vive en portal-pagos (tests/e2e) y se usa la del portal que está en QA. Pocas pruebas, lentas y
+  # caras: las casuísticas ya se probaron en calidad, en la integración y en el contrato.
+  # =========================================================================
+  e2e:
+    name: "2.3 · E2E (sistema completo: portal → pagos → conciliación)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [guarda, integracion]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/contratos-api
+          ref: main
+          path: .contratos
+      - uses: ./.contratos/.ci/accion
+        with:
+          registro-token: ${{ secrets.REGISTRO_TOKEN }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Qué pagos-api está en QA (registro de versiones)
+        id: pagos
+        run: node .contratos/.ci/scripts/ambiente.js componente --nombre pagos-api --ambiente qa
+      - name: pagos-api tal como está en QA
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.pagos.outputs.repo }}
+          ref: ${{ steps.pagos.outputs.commit }}
+          path: sistema/pagos-api
+      - name: Compila pagos-api
+        run: (cd sistema/pagos-api && mvn -B -ntp -q package -DskipTests)
+      - name: Qué conciliacion-api está en QA (registro de versiones)
+        id: conciliacion
+        run: node .contratos/.ci/scripts/ambiente.js componente --nombre conciliacion-api --ambiente qa
+      - name: conciliacion-api tal como está en QA
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.conciliacion.outputs.repo }}
+          ref: ${{ steps.conciliacion.outputs.commit }}
+          path: sistema/conciliacion-api
+      - name: Compila conciliacion-api
+        run: (cd sistema/conciliacion-api && mvn -B -ntp -q package -DskipTests)
+      - name: portal-pagos en este commit (el que se acaba de desplegar en QA)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.guarda.outputs.sha }}
+          path: sistema/portal-pagos
+      - name: Levanta pagos-api (8080) y conciliacion-api (8081)
+        run: |
+          mkdir -p build
+          nohup java -jar sistema/pagos-api/target/quarkus-app/quarkus-run.jar > build/pagos-api.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:8080/pagos/pag-001 && break; sleep 1; done
+          PAGOS_API_URL=http://localhost:8080 nohup java -jar sistema/conciliacion-api/target/quarkus-app/quarkus-run.jar > build/conciliacion-api.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -s -o /dev/null "http://localhost:8081/conciliaciones?estado=APROBADO" && { echo "Sistema arriba"; exit 0; }
+            sleep 1
+          done
+          echo "::error::El sistema no quedó arriba"; tail -30 build/pagos-api.log; tail -30 build/conciliacion-api.log; exit 1
+      - name: Prueba E2E (Playwright, tres componentes reales)
+        id: e2e
+        working-directory: sistema/portal-pagos
+        env:
+          PAGOS_API_URL: http://localhost:8080
+          CONCILIACION_URL: http://localhost:8081
+        run: |
+          [ -f ci/e2e.sh ] || { echo "::error::El portal-pagos que está en QA no tiene la suite E2E (ci/e2e.sh)"; exit 1; }
+          bash ci/e2e.sh
+      - name: Resultado de Playwright
+        if: always() && steps.e2e.outcome != 'skipped'
+        run: node .contratos/.ci/scripts/reporte-playwright.js --archivo sistema/portal-pagos/build/e2e/resultados.json --titulo "Prueba E2E" || true
+      - name: Reportes E2E (incluye el reporte HTML de Playwright)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-e2e
+          path: |
+            sistema/portal-pagos/build/e2e
+            build/*.log
+          if-no-files-found: ignore
+
   produccion:
     name: "3 · desplegar a PRODUCCIÓN (requiere aprobación)"
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [guarda, integracion]
+    needs: [guarda, integracion, e2e]
     # pagos-api tiene que estar antes en Producción
     environment: produccion
     concurrency: despliegue-produccion
@@ -193,7 +277,7 @@ jobs:
     name: "Resumen de la entrega"
     runs-on: ubuntu-latest
     if: always() && needs.guarda.result == 'success'
-    needs: [guarda, artefacto, qa, integracion, produccion]
+    needs: [guarda, artefacto, qa, integracion, e2e, produccion]
     steps:
       - run: |
           {
@@ -204,5 +288,6 @@ jobs:
             echo "| Artefacto | ${{ needs.artefacto.result }} |"
             echo "| QA (can-i-deploy) | ${{ needs.qa.result }} |"
             echo "| Integración con el pagos-api real de QA | ${{ needs.integracion.result }} |"
+            echo "| E2E (sistema completo) | ${{ needs.e2e.result }} |"
             echo "| Producción | ${{ needs.produccion.result }} |"
           } >> "$GITHUB_STEP_SUMMARY"
