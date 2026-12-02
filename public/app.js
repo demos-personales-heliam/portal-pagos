@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 
 const ESTADOS = { PENDIENTE: 'Pendiente', APROBADO: 'Aprobado', RECHAZADO: 'Rechazado' };
+const CANALES = { WEB: 'Web', APP: 'App', SUCURSAL: 'Sucursal' };
 // Mensajes por código de error del contrato: la app no depende del texto que manda pagos-api
 const MENSAJES = {
   MONTO_INVALIDO: 'Revisa el monto: debe ser mayor que cero.',
@@ -17,6 +18,7 @@ function tarjeta(p) {
   return `<article class="pago" data-id="${p.id}">
     <strong>${p.id}</strong>
     <span class="monto">${formatoMonto(p.monto, p.moneda)}</span>
+    ${p.canal ? `<span class="canal">Canal: ${CANALES[p.canal] || p.canal}</span>` : ''}
     <span class="estado estado-${p.estado.toLowerCase()}">${ESTADOS[p.estado] || p.estado}</span>
   </article>`;
 }
