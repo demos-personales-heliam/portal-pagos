@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 
 const ESTADOS = { PENDIENTE: 'Pendiente', APROBADO: 'Aprobado', RECHAZADO: 'Rechazado' };
 const CANALES = { WEB: 'Web', APP: 'App', SUCURSAL: 'Sucursal' };
-// Mensajes por código de error del contrato: la app no depende del texto que manda pagos-api
+// Mensajes por código de error del contrato: la app no depende del texto que manda pagos-api.
 const MENSAJES = {
   MONTO_INVALIDO: 'Revisa el monto: debe ser mayor que cero.',
   FONDOS_INSUFICIENTES: 'Fondos insuficientes: la cuenta de origen no tiene saldo para este pago.',
