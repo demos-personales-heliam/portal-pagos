@@ -14,7 +14,7 @@
 // contrato pasan: el listado de aprobados funciona (y hasta muestra el título nuevo).
 //
 // De quién es la falla: del consumer. pagos-api cumple el contrato; el portal no maneja una respuesta que el
-// contrato documenta. Busca "❌" para ver el error.
+// contrato documenta. Busca "❌" para ver el error..
 // ================================================================================================================
 
 // Lógica del portal. Usa tres operaciones de pagos-api (contrato.json): obtenerPago, listarPagos y crearPago.
