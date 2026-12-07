@@ -1,5 +1,5 @@
 // Prueba de contrato del consumer: el portal contra el mock de Microcks de la versión fijada en contrato.json.
-// Cada prueba usa una casuística del contrato (los ejemplos de cada respuesta) y valida lo que ve el usuario:
+// Cada prueba usa una casuística del contrato (los ejemplos de cada respuesta) y valida lo que ve el usuario:.
 // éxito, errores de negocio y lista vacía. No repite las pruebas del provider.
 const { test, expect } = require('@playwright/test');
 
