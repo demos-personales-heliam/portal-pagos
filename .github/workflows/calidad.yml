@@ -30,6 +30,10 @@ permissions:
 
 env:
   CT_COMPONENTE: portal-pagos
+  # Motor del mock del contrato: microcks (por defecto) o wiremock. Se cambia sin tocar este archivo, con la
+  # variable CT_MOCK del repositorio (Settings → Secrets and variables → Actions → Variables).
+  # Los dos arman el mock desde los ejemplos del contrato aprobado; las pruebas no cambian.
+  CT_MOCK: ${{ vars.CT_MOCK || 'microcks' }}
 
 jobs:
   # =========================================================================
@@ -98,9 +102,15 @@ jobs:
     steps:
       # Microcks baja su imagen mientras se instala Playwright. En el banco sería el Microcks compartido.
       - name: Microcks
+        if: env.CT_MOCK != 'wiremock'
         run: |
           docker run -d --name microcks -p 8585:8080 --add-host=host.docker.internal:host-gateway \
             quay.io/microcks/microcks-uber:1.13.0
+      # WireMock open source (standalone): no lee OpenAPI; el paso siguiente le carga los mappings generados desde
+      # los ejemplos del contrato (contratos-api/.ci/scripts/lib/wiremock.js). Arranca en pocos segundos.
+      - name: WireMock
+        if: env.CT_MOCK == 'wiremock'
+        run: docker run -d --name wiremock -p 8686:8080 wiremock/wiremock:3.13.1 --disable-banner
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
@@ -119,7 +129,7 @@ jobs:
           npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium
 
-      - name: Mock de su versión (Microcks)
+      - name: Mock de su versión (${{ env.CT_MOCK }})
         id: mock
         run: node .contratos/.ci/scripts/consumer-preparar.js
 
@@ -141,9 +151,9 @@ jobs:
           path: build
           if-no-files-found: ignore
 
-      - name: Log de Microcks
+      - name: Log del mock
         if: failure()
-        run: docker logs microcks 2>&1 | tail -60
+        run: docker logs "$CT_MOCK" 2>&1 | tail -60
 
   # =========================================================================
   # PUERTA · decide y deja en el registro el resultado y qué usa del contrato.
